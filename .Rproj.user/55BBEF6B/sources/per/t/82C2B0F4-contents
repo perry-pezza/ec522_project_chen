@@ -1,0 +1,103 @@
+---
+title: "project_writeup_chen"
+author: "chen peng"
+format: html
+---
+
+## libraries
+
+```{r}
+library(tidyverse)
+library(fpp3)
+library(BVAR)
+library(tsibble)
+library(forecast)
+library(seasonal)
+library(glmnet)
+```
+
+## 2. Data and Exploratory Analysis
+### 2.1 Data Preparation
+
+The monthly USD/CNY exchange rate data are obtained
+from the FRED database (series EXCHUS). The data are
+converted into a monthly time series format for
+subsequent analysis.
+
+```{r}
+exchange_raw <- read_csv("data/EXCHUS.csv",
+                     na = ".",
+                     col_types = cols(
+                     observation_date = col_date(format = "%Y-%m-%d"),
+                     EXCHUS = col_double()))
+
+head(exchange_raw)
+View(exchange_raw)
+ 
+Exchange <- exchange_raw |>
+  transmute(Month = yearmonth(observation_date), exchange_rate = EXCHUS) |>
+  as_tsibble(index = Month) 
+
+head(Exchange)
+has_gaps(Exchange)
+index_var(Exchange)
+```
+The exchange rate data are structured as a monthly time series with Month as the time index. The data are checked for temporal gaps, and the results confirm that there are no missing months in the sample period.
+
+## Transformations
+
+Examine the raw data for trends, seasonality, and unusual fluctuations, and check whether the magnitude of these fluctuations increases as the data values themselves increase.
+
+```{r}
+Exchange |>
+  autoplot(exchange_rate) +
+  labs(
+    title = "USD/CNY Exchange Rate",
+    x = "Month",
+    y = "CNY per USD"
+  ) +
+  theme_minimal()
+```
+
+Add trend
+
+```{r}
+Exchange |>
+  autoplot(exchange_rate) +
+  geom_smooth(method = "loess", se = FALSE) +
+  labs(
+    title = "USD/CNY Exchange Rate with Trend",
+    x = "Month",
+    y = "CNY per USD"
+  ) +
+  theme_minimal()
+```
+
+The LOESS curve helps identify the underlying trend in the exchange rate by smoothing short-term fluctuations. A logarithmic transformation is then applied to examine whether it helps stabilize the variance of the series.
+
+```{r}
+Exchange <- Exchange |>
+  mutate(log_exchange = log(exchange_rate))
+
+head(Exchange)
+
+Exchange |> autoplot(log_exchange)
+```
+
+While the logarithmic transformation changes the scale of the exchange rate, it does not necessarily remove trends or ensure stationarity. Therefore, monthly percentage changes are calculated using both the direct growth rate and the log-difference approximation.
+
+```{r}
+Exchange <- Exchange |>
+  mutate(
+    growth_direct = 100 * difference(exchange_rate) / lag(exchange_rate),
+    growth_logdiff = 100 * difference(log_exchange)
+  )
+
+Exchange |> autoplot(growth_direct)
+Exchange |> autoplot(growth_logdiff)
+```
+
+The monthly growth rate measures the percentage change in the exchange rate relative to the previous month. Positive values indicate a depreciation of the Chinese yuan against the US dollar, while negative values indicate an appreciation. This transformation helps examine short-term exchange rate movements and assess the suitability of the series for subsequent forecasting models.
+
+
+

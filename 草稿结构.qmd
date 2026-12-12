@@ -1,0 +1,31 @@
+---
+title: "example"
+format: html
+---
+
+```{r}
+#| label: setup
+#| include: false
+# import our data
+# load libraries
+
+library(tidyverse)
+library(fpp3)
+library(BVAR)
+
+
+
+
+```
+
+# introduction: why we are forecasting this variable
+
+# showing the data
+
+# show the models
+
+# compare the models
+
+# pick model
+
+# results of model

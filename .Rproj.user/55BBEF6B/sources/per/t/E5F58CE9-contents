@@ -1,0 +1,205 @@
+library(tidyverse)
+library(fpp3)
+library(BVAR)
+library(tsibble)
+
+library(forecast)
+library(seasonal)
+library(glmnet)
+
+exchange_raw <- read_csv("data/EXCHUS.csv",
+                     na = ".",
+                     col_types = cols(
+                     observation_date = col_date(format = "%Y-%m-%d"),
+                     EXCHUS = col_double()))
+
+#stuff
+#,na = c("", ".", "NA")))
+
+head(exchange_raw)
+View(exchange_raw)
+ 
+Exchange <- exchange_raw |>
+  transmute(Month = yearmonth(observation_date), exchange_rate = EXCHUS) |>
+  as_tsibble(index = Month) 
+
+head(Exchange)
+# has_gaps(liquor)
+has_gaps(Exchange)
+index_var(Exchange)
+
+# 画图
+Exchange |>
+  autoplot(exchange_rate) +
+  labs(
+    title = "USD/CNY Exchange Rate",
+    x = "Month",
+    y = "CNY per USD"
+  ) +
+  theme_minimal()
+#加一条趋势线
+Exchange |>
+  autoplot(exchange_rate) +
+  geom_smooth(method = "loess", se = FALSE) +
+  labs(
+    title = "USD/CNY Exchange Rate with Trend",
+    x = "Month",
+    y = "CNY per USD"
+  ) +
+  theme_minimal()
+
+#log transfermation
+
+Exchange <- Exchange |>
+  mutate(log_exchange = log(exchange_rate))
+
+head(Exchange)
+
+Exchange |> autoplot(log_exchange)
+
+# 计算增长率
+
+Exchange <- Exchange |>
+  mutate(
+    growth_direct = 100 * difference(exchange_rate) / lag(exchange_rate),
+    growth_logdiff = 100 * difference(log_exchange)
+  )
+
+Exchange |> autoplot(growth_direct)
+Exchange |> autoplot(growth_logdiff)
+
+#目前看到这
+
+
+
+Exchange_recent <- Exchange |>
+  filter(Month >= yearmonth("2023 Jan"))
+
+Exchange_recent <- Exchange_recent |>
+  mutate(year = year(Month),
+         month = month(Month, label = TRUE),
+         quarter = quarter(Month))
+                
+
+
+
+us_rate <- read_csv("data/IR3TIB01USM156N.csv")
+cn_rate <- read_csv("data/IR3TIB01CNM156N.csv")
+us_cpi <- read_csv("data/CPIAUCNS.csv")
+cn_inflation <- read_csv("data/CPALTT01CNM659N.csv")
+
+us_cpi_raw <- read_csv("data/CPIAUCNS.csv",
+                       na = ".",
+                       col_types = cols(
+                         observation_date = col_date(format = "%Y-%m-%d"),
+                         CPIAUCNS = col_double()))
+
+us_cpi <- us_cpi_raw |>
+  transmute(Month = yearmonth(observation_date),
+            cpi = CPIAUCNS) |>
+  as_tsibble(index = Month)
+
+head(us_cpi)
+
+us_cpi <- us_cpi |>
+  mutate(inflation = 100 * (cpi - lag(cpi, 12)) / lag(cpi, 12)) |>
+  mutate(cpi_log = log(cpi))
+
+
+us_cpi |> autoplot(inflation)
+
+Exchange |> autoplot(exchange_rate)
+
+Exchange |>
+  gg_season(exchange_rate) +
+  labs(
+    title = "Seasonal Pattern in USD/CNY Exchange Rate",
+    y = "CNY per USD"
+  ) +
+  theme_minimal()
+
+
+Exchange |>
+  gg_subseries(exchange_rate) +
+  labs(
+    title = "Subseries Plot: USD/CNY Exchange Rate",
+    y = "CNY per USD"
+  )
+
+Exchange_fit <- Exchange |>
+  model(arima = ARIMA(log(exchange_rate)),
+        ets   = ETS(log(exchange_rate)),
+        snaive = SNAIVE(log(exchange_rate)),
+        tslm = TSLM(log(exchange_rate) ~ trend() + season()))
+
+
+Exchange_fit |> select(arima) |> report()
+Exchange_fit |> select(ets) |> report()
+Exchange_fit |> select(snaive) |> report()
+Exchange_fit |> select(tslm) |> report()
+
+Exchange_fit  |> 
+  augment() |>
+  ggplot(aes(x = Month)) +
+  geom_line(aes(y = exchange_rate,color = "Actual")) +
+  geom_line(aes(y = .fitted, color = "Fitted")) +
+  labs(
+    title = "Fitted Values from ARIMA Model",
+    y = "Log of Exchange Rate")
+
+Exchange_fit_tslm <- Exchange |>
+  model(tslm = TSLM(log(exchange_rate) ~ trend() + season()))
+
+Exchange_fit_tslm |> gg_tsresiduals()
+
+Exchange_fit |>
+  augment() |>
+  features(.innov, ljung_box, lag = 24, dof = 2)
+
+Exchange_fit_tslm |>
+  augment() |>
+  features(.innov, ljung_box, lag = 24, dof = 2)
+
+
+
+Exchange_fit_fc <- Exchange |>
+  stretch_tsibble(.init = 100, .step =1) |>
+  model(arima = ARIMA(log(exchange_rate)),
+        ets   = ETS(log(exchange_rate)),
+        snaive = SNAIVE(log(exchange_rate)),
+        tslm = TSLM(log(exchange_rate) ~ trend() + season())) |>
+  forecast(h = 1)
+
+Exchange_fit_fc |> 
+  accuracy(Exchange,measures = list( MAE = MAE, RMSE =RMSE))
+
+
+Exchange_fit |> select(arima) |> gg_tsresiduals()
+Exchange_fit |>
+  select(arima) |>
+  augment() |>
+  features(.innov, ljung_box, lag = 24, dof = 2)
+
+
+
+
+library(ggplot2)
+library(plotly)
+plot_exchange_rate <- ggplot(Exchange, aes(x = Month, y = exchange_rate)) +
+  geom_line(color = "blue") +
+  labs(
+    title = "USD/CNY Exchange Rate (2015-05–2025-04)",
+    x = "Date",
+    y = "Chinese Yuan per US Dollar"
+  ) +
+  theme_minimal()
+
+ggplotly(plot_exchange_rate)
+
+
+
+Exchange |>
+  gg_season(exchange_rate, period = "year")
+
+Exchange_fit |> select(arima) |> report()
+Exchange_fit |> select(ets) |> report()

@@ -1,0 +1,558 @@
+---
+title: "Forecasting the USD/CNY Exchange Rate"
+author: "Peng Chen"
+format:
+  pdf:
+    fontsize: 11pt
+    geometry: margin=0.8in
+    fig-width: 6
+    fig-height: 3
+    fig-pos: 'H'
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+# Executive Summary
+
+This project forecasts the monthly USD/CNY exchange rate using historical exchange rate data and selected macroeconomic predictors. The forecast may be useful for investors and financial institutions in managing currency risk and planning future transactions.
+
+The dataset covers the period from May 2015 to April 2025, with a total of 120 monthly observations. Five forecasting models are considered: ARIMA, ETS, Naive, TSLM, and dynamic regression. An expanding-window time-series cross-validation approach is used to evaluate their one-month-ahead forecasting performance.
+
+The results show that ARIMA performs best among the five models based on MAE, RMSE, and the Winkler score. However, the Diebold-Mariano test indicates that its improvement over the naive benchmark is not statistically significant.
+
+Based on the selected ARIMA model, the predicted exchange rate for May 2025 is approximately 7.33 Chinese yuan per US dollar. Prediction intervals are also provided to account for forecast uncertainty.
+
+# Introduction
+
+The purpose of this project is to forecast the exchange rate between the Chinese yuan (CNY) and the US dollar (USD). The exchange rate is measured in Chinese yuan per US dollar, representing how many Chinese yuan are needed to purchase one US dollar.
+
+Exchange rate forecasts can help investors and financial institutions make investment decisions, manage currency risk, and plan future transactions.
+
+In addition to historical exchange rates, this project considers interest rate and inflation differentials between China and the United States as potential predictors.
+
+Although the original proposal considered a six-month forecast horizon, the final analysis focuses on a one-month-ahead forecast. The same forecast horizon is used for both model evaluation and the final forecast.
+
+# 1 load package
+
+```{r}
+library(tidyverse)
+library(fpp3)
+library(BVAR)
+library(tsibble)
+
+library(forecast)
+library(seasonal)
+library(glmnet)
+```
+
+# 2 data preparation 
+
+The monthly USD/CNY exchange rate data were obtained from the Federal Reserve Economic Data (FRED) database and saved as a CSV file. The observation dates were converted into a monthly time index, and the dataset was transformed into a tsibble for time-series analysis.
+
+```{r}
+exchange_raw <- read_csv("data/EXCHUS.csv",
+                     na = ".",
+                     col_types = cols(
+                     observation_date = col_date(format = "%Y-%m-%d"),
+                     EXCHUS = col_double()))
+
+
+View(exchange_raw)
+ 
+Exchange <- exchange_raw |>
+  transmute(Month = yearmonth(observation_date), exchange_rate = EXCHUS) |>
+  as_tsibble(index = Month) 
+```
+
+## 2.1 data summary
+
+```{r}
+Exchange |>
+  as_tibble() |>
+  summarise(
+    start = min(Month),
+    end = max(Month),
+    observations = n(),
+    missing = sum(is.na(exchange_rate))
+  )
+```
+
+The final sample contains 120 monthly observations from May 2015 to April 2025. This provides ten years of historical data for model estimation and forecast evaluation.
+
+# 3 Exploratory Data Analysis
+## 3.1 time-series plot
+
+```{r}
+Exchange |>
+  autoplot(exchange_rate) +
+  labs(
+    title = "USD/CNY Exchange Rate",
+    x = "Month",
+    y = "CNY per USD"
+  ) +
+  theme_minimal()
+```
+
+The USD/CNY exchange rate fluctuates considerably over the sample period. The exchange rate ranges from approximately 6.20 to 7.31 CNY per USD. An increase in the exchange rate represents a depreciation of the Chinese yuan against the US dollar, while a decrease represents an appreciation.
+
+## 3.2 trend analysis
+
+```{r}
+Exchange |>
+  autoplot(exchange_rate) +
+  geom_smooth(method = "loess", se = FALSE) +
+  labs(
+    title = "USD/CNY Exchange Rate with Trend",
+    x = "Month",
+    y = "CNY per USD"
+  ) +
+  theme_minimal()
+```
+
+The exchange rate generally increased from 2015 to 2017, followed by several periods of appreciation and depreciation. Between 2020 and early 2022, the exchange rate declined. After 2022, it increased considerably. Overall, the exchange rate shows a changing trend rather than a constant linear trend.
+
+## 3.3 log transformation
+
+A logarithmic transformation is applied to the exchange rate. This transformation allows changes in the exchange rate to be interpreted in relative terms and is commonly used in economic time-series analysis.
+
+```{r}
+Exchange <- Exchange |>
+  mutate(log_exchange = log(exchange_rate))
+Exchange |> autoplot(log_exchange)
+```
+
+The log-transformed series shows a similar pattern to the original exchange rate, preserving its main movements over time.
+
+## 3.4 growth rate
+
+Two methods are used to calculate the monthly growth rate: the percentage change in the original exchange rate and the first difference of the logarithmic exchange rate multiplied by 100. Both methods measure monthly exchange rate movements, with log differences providing an approximation of percentage changes.
+
+```{r}
+Exchange <- Exchange |>
+  mutate(
+    growth_direct = 100 * difference(exchange_rate) / lag(exchange_rate),
+    growth_logdiff = 100 * difference(log_exchange)
+  )
+
+Exchange |> autoplot(growth_direct)
+Exchange |> autoplot(growth_logdiff)
+```
+
+The two growth rate plots show very similar patterns, indicating that log differences provide a good approximation of percentage changes. Unlike the exchange rate in levels, the growth rates fluctuate around zero, with particularly large movements in 2018 and 2022.
+
+## 3.5 ACF
+
+The autocorrelation function (ACF) is used to examine the relationship between current and past observations. The ACF plots of the log exchange rate and its growth rate are compared to investigate persistence and whether differencing reduces serial dependence.
+
+```{r}
+Exchange |>
+  ACF(log_exchange) |>
+  autoplot()
+
+Exchange |>
+  ACF(growth_logdiff) |>
+  autoplot()
+```
+
+The ACF of the log exchange rate shows strong persistence, with autocorrelations declining slowly across lags. After differencing, the autocorrelations become much smaller, although significant autocorrelation remains at the first lag. This suggests that differencing reduces persistence in the exchange rate series.
+
+## 3.6 Seasonal Analysis
+
+### Season Plot
+
+```{r}
+Exchange |>
+  gg_season(log_exchange) +
+  labs(
+    title = "Seasonal Pattern in USD/CNY Exchange Rate",
+    y = "Log Exchange Rate"
+  ) +
+  theme_minimal()
+```
+
+### Subseries Plot
+
+```{r}
+Exchange |>
+  gg_subseries(log_exchange) +
+  labs(
+    title = "Subseries Plot: USD/CNY Exchange Rate",
+    y = "Log Exchange Rate"
+  )
+```
+
+The seasonal and subseries plots are used to investigate whether the exchange rate exhibits a regular monthly seasonal pattern.
+
+Although the average exchange rate differs slightly across months, the variation across years is considerably larger than the variation in monthly averages. Therefore, there is no strong evidence of seasonality, and no separate seasonal adjustment is applied.
+
+The sample includes the COVID-19 pandemic period. These observations are retained, and no separate COVID dummy variable is included in the models.
+
+## 4 External Predictors
+# 4.1 import predictors data
+
+In addition to historical exchange rates, this project considers two macroeconomic predictors: the interest rate differential and the inflation differential between China and the United States.
+
+Interest rate differentials may influence international capital flows and currency demand, while inflation differentials may affect relative purchasing power and exchange rate movements.
+
+The interest rate and inflation data are obtained from FRED.
+
+```{r}
+us_rate_raw <- read_csv(
+  "data/IR3TIB01USM156N.csv",
+  na = ".",
+  col_types = cols(
+    observation_date = col_date(format = "%Y-%m-%d"),
+    IR3TIB01USM156N = col_double()
+  )
+)
+cn_rate_raw <- read_csv(
+  "data/IR3TIB01CNM156N.csv",
+  na = ".",
+  col_types = cols(
+    observation_date = col_date(format = "%Y-%m-%d"),
+    IR3TIB01CNM156N = col_double()
+  )
+)
+cn_inflation_raw <- read_csv(
+  "data/CPALTT01CNM659N.csv",
+  na = ".",
+  col_types = cols(
+    observation_date = col_date(format = "%Y-%m-%d"),
+    CPALTT01CNM659N = col_double()
+  )
+)
+
+us_cpi_raw <- read_csv("data/CPIAUCNS.csv",
+                       na = ".",
+                       col_types = cols(
+                         observation_date = col_date(format = "%Y-%m-%d"),
+                         CPIAUCNS = col_double()))
+```
+
+## 4.2 data transformation
+
+All predictor series are converted into monthly time-series data. The US inflation rate is calculated as the percentage change in the consumer price index compared with the same month of the previous year. The Chinese inflation series is used directly as an inflation rate.
+
+```{r}
+us_cpi <- us_cpi_raw |>
+  transmute(Month = yearmonth(observation_date),
+            cpi = CPIAUCNS) |>
+  as_tsibble(index = Month)
+
+
+us_cpi <- us_cpi |>
+  mutate(inflation = 100 * (cpi - lag(cpi, 12)) / lag(cpi, 12)) |>
+  mutate(cpi_log = log(cpi))
+
+
+us_cpi |> autoplot(inflation)
+
+us_rate <- us_rate_raw |>
+  transmute(Month = yearmonth(observation_date),
+            us_rate = IR3TIB01USM156N) |>
+  as_tsibble(index = Month)
+
+cn_rate <- cn_rate_raw |>
+  transmute(Month = yearmonth(observation_date),
+            cn_rate = IR3TIB01CNM156N) |>
+  as_tsibble(index = Month)
+
+cn_inflation <- cn_inflation_raw |>
+  transmute(Month = yearmonth(observation_date),
+            cn_inflation = CPALTT01CNM659N) |>
+  as_tsibble(index = Month)
+
+
+cn_inflation |> autoplot(cn_inflation)
+```
+
+US inflation increased substantially between 2021 and 2022 before gradually declining. Chinese inflation followed a different pattern, reaching relatively high levels around 2020 and declining in subsequent years.
+
+## 4.3 data merging
+
+The exchange rate, interest rate, and inflation datasets are merged using their monthly time index. A left join is used to preserve the original exchange rate observations.
+
+```{r}
+Exchange_data <- Exchange |>
+  as_tibble() |>
+  left_join(as_tibble(us_rate), by = "Month") |>
+  left_join(as_tibble(cn_rate), by = "Month") |>
+  left_join(as_tibble(us_cpi) |>
+              select(Month, inflation), by = "Month") |>
+  left_join(as_tibble(cn_inflation), by = "Month") |>
+  as_tsibble(index = Month)
+
+```
+
+## 4.4 Predictor Construction
+
+The interest rate differential is calculated as the Chinese interest rate minus the US interest rate. Similarly, the inflation differential is calculated as the Chinese inflation rate minus the US inflation rate.
+
+These two variables represent differences in monetary and economic conditions between the two countries.
+
+```{r}
+Exchange_data <- Exchange_data |>
+  mutate(rate_diff = cn_rate - us_rate,
+         inflation_diff = cn_inflation - inflation)
+
+Exchange_data |> autoplot(rate_diff)
+Exchange_data |> autoplot(inflation_diff)
+
+```
+
+The interest rate differential was positive for most of the period before 2022 but became negative afterward, indicating that US interest rates exceeded Chinese interest rates. The inflation differential also declined substantially between 2020 and 2022, reflecting higher inflation in the United States relative to China.
+
+## 4.5 lagged predictors
+
+Both predictors are lagged by two months to reduce the risk of using information that would not have been available at the time of forecasting. This provides a more realistic forecasting setting by allowing for potential publication delays.
+
+```{r}
+Exchange_data <- Exchange_data |>
+  mutate(
+    rate_diff_lag = lag(rate_diff, 2),
+    inflation_diff_lag = lag(inflation_diff, 2)
+  )
+
+head(Exchange_data)
+```
+
+# 5 model estimation
+## 5.1 model specification
+
+```{r}
+Exchange_fit <- Exchange_data |>
+  model(arima = ARIMA(log(exchange_rate)),
+        ets   = ETS(log(exchange_rate)),
+        naive = NAIVE(log(exchange_rate)),
+        tslm = TSLM(log(exchange_rate) ~ trend() + season()),
+        dynamic = ARIMA(log(exchange_rate) ~ rate_diff_lag + inflation_diff_lag))
+```
+
+Five forecasting models are considered in this project.
+
+**ARIMA:** The ARIMA model captures the time-series dependence in historical exchange rates through autoregressive, differencing, and moving-average components.
+
+**ETS:** The exponential smoothing model captures changes in the level and trend of the exchange rate by assigning greater importance to recent observations.
+
+**Naive:** The naive model uses the most recent observed exchange rate as the basis for forecasting. It serves as a benchmark for evaluating more complex models.
+
+**TSLM:** The time-series linear regression model includes a time trend and seasonal components to examine whether these patterns help explain exchange rate movements.
+
+**Dynamic Regression:** This model incorporates lagged interest rate and inflation differentials while allowing the regression errors to follow an ARIMA process. It is used to investigate whether external economic variables improve forecast accuracy.
+
+The ARIMA, ETS, and dynamic regression models are estimated using likelihood-based methods, with model specifications selected automatically using AICc. The TSLM model is estimated using ordinary least squares. The naive model does not require the estimation of regression coefficients.
+
+## 5.2 model summary
+
+```{r}
+Exchange_fit |> select(arima) |> report()
+Exchange_fit |> select(ets) |> report()
+Exchange_fit |> select(naive) |> report()
+Exchange_fit |> select(tslm) |> report()
+Exchange_fit |> select(dynamic) |> report()
+```
+
+The selected univariate ARIMA model is ARIMA(0,1,2), while the ETS model is ETS(M,Ad,N).
+
+The TSLM results show a statistically significant time trend, but the individual seasonal coefficients are not statistically significant at the 5% level.
+
+The dynamic regression model has relatively small estimated coefficients for both external predictors compared with their standard errors. However, the usefulness of these predictors is ultimately assessed through out-of-sample forecast evaluation rather than in-sample estimation alone.
+
+## 5.3 fitted values
+
+```{r}
+Exchange_fit  |> 
+  select(arima) |>
+  augment() |>
+  ggplot(aes(x = Month)) +
+  geom_line(aes(y = exchange_rate,color = "Actual")) +
+  geom_line(aes(y = .fitted, color = "Fitted")) +
+  labs(
+    title = "Fitted Values from ARIMA Model",
+    y = "CNY per USD")
+```
+
+The fitted values from the ARIMA model are compared with the actual exchange rate observations. This comparison illustrates the model's in-sample performance. However, a good in-sample fit does not necessarily imply accurate out-of-sample forecasts. The fitted values closely follow the actual exchange rate throughout most of the sample period. However, some differences remain during periods of large exchange rate movements.
+
+# 6 model diagnostics
+## 6.1 residual analysis
+
+Residual diagnostics are conducted for all five forecasting models. The residual time-series plots, histograms, and ACF plots are used to examine whether systematic patterns remain after model estimation.
+
+Ideally, the residuals should be centered around zero and exhibit little remaining autocorrelation.
+
+```{r}
+Exchange_fit |> select(tslm) |> gg_tsresiduals()
+Exchange_fit |> select(arima) |> gg_tsresiduals()
+Exchange_fit |> select(ets) |> gg_tsresiduals()
+Exchange_fit |> select(naive) |> gg_tsresiduals()
+Exchange_fit |> select(dynamic) |> gg_tsresiduals()
+```
+
+The TSLM residuals show strong persistence and substantial autocorrelation, suggesting that the model does not fully capture the time-series dynamics of the exchange rate.
+
+The naive model also shows significant autocorrelation at the first lag. In contrast, the ARIMA, ETS, and dynamic regression models show considerably less residual autocorrelation.
+
+The ARIMA residuals generally fluctuate around zero without an obvious systematic pattern, suggesting that the model captures much of the dependence in the historical exchange rate.
+
+## 6.2 Ljung-Box Test
+
+The Ljung-Box test is applied to the ARIMA model to examine whether significant autocorrelation remains in its innovations. The null hypothesis is that there is no autocorrelation up to the specified lag.
+
+```{r}
+Exchange_fit |>
+  select(arima) |>
+  augment() |>
+  features(.innov, ljung_box, lag = 24, dof = 2)
+```
+
+The Ljung-Box test produces a test statistic of 18.8 and a p-value of 0.658. Since the p-value is greater than 0.05, we cannot reject the null hypothesis. There is no significant evidence of remaining autocorrelation in the ARIMA innovations.
+
+# 7 Time-Series Cross-Validation
+
+An expanding-window time-series cross-validation approach is used to evaluate out-of-sample forecasting performance.
+
+The initial training sample contains 96 monthly observations, representing 80% of the full dataset. The remaining 24 observations, representing 20% of the sample, are used for forecast evaluation.
+
+The initial training period covers May 2015 to April 2023. Each model produces a one-month-ahead forecast, after which the next actual observation is added to the training sample. This process is repeated until the end of the sample.
+
+An expanding window is selected because it allows the models to use all available historical information at each forecast origin while preserving the chronological order of the data.
+
+```{r}
+Exchange_fit_fc <- Exchange_data |>
+  filter(Month < max(Month)) |>
+  stretch_tsibble(.init = 96, .step = 1) |>
+  model(arima = ARIMA(log(exchange_rate)),
+        ets = ETS(log(exchange_rate)),
+        naive = NAIVE(log(exchange_rate)),
+        tslm = TSLM(log(exchange_rate) ~ trend() + season()),
+        dynamic = ARIMA(log(exchange_rate) ~
+                          rate_diff_lag + inflation_diff_lag))
+
+Exchange_fit_fc <- Exchange_fit_fc |>
+  forecast(
+    new_data = new_data(
+      Exchange_data |>
+        filter(Month < max(Month)) |>
+        stretch_tsibble(.init = 96, .step = 1),
+      n = 1
+    ) |>
+      left_join(
+        Exchange_data |>
+          as_tibble() |>
+          select(Month, rate_diff_lag, inflation_diff_lag),
+        by = "Month"
+      )
+  )
+```
+
+# 8 Forecast Accuracy
+## 8.1 Point Forecast Evaluation
+
+```{r}
+Exchange_fit_fc |>
+  accuracy(Exchange_data,
+           measures = list(MAE = MAE, RMSE = RMSE))
+```
+
+Mean Absolute Error (MAE) and Root Mean Squared Error (RMSE) are used to evaluate point forecast accuracy. Lower values indicate better forecasting performance.
+
+The ARIMA model achieves the lowest MAE of 0.0460 and RMSE of 0.0631. The ETS model also performs relatively well, while the TSLM model produces the largest forecast errors.
+
+The dynamic regression model does not outperform the univariate ARIMA model, suggesting that the selected external predictors do not improve one-month-ahead forecast accuracy in this evaluation.
+
+## 8.2 Interval Forecast Evaluation
+
+The Winkler score is used to evaluate the quality of the 95% prediction intervals. This measure considers both the width of the prediction interval and whether the actual observation falls within the interval. A lower score indicates better interval forecasting performance.
+
+The ARIMA model achieves the lowest Winkler score of 0.303, followed by dynamic regression, ETS, and the naive model. The TSLM model produces the highest score of 1.140.
+
+```{r}
+Exchange_fit_fc |>
+  accuracy(Exchange_data,
+           measures = list(Winkler = winkler_score),
+           level = 95)
+```
+
+## 8.3 Diebold-Mariano Test
+
+The Diebold-Mariano test is used to determine whether the ARIMA model provides significantly more accurate forecasts than the naive benchmark under squared-error loss.
+
+The test produces a statistic of -0.4402 and a p-value of 0.6639. Since the p-value is greater than 0.05, the null hypothesis of equal predictive accuracy cannot be rejected.
+
+Although ARIMA achieves lower forecast errors, its improvement over the naive benchmark is not statistically significant.
+
+```{r}
+errs <- Exchange_fit_fc |>
+  as_tibble() |>
+  left_join(as_tibble(Exchange_data) |>
+              select(Month, actual = exchange_rate),
+            by = "Month") |>
+  mutate(e = actual - .mean) |>
+  select(Month, .model, e) |>
+  pivot_wider(names_from = .model, values_from = e)
+
+forecast::dm.test(errs$arima,
+                  errs$naive,
+                  h = 1, power = 2)
+```
+
+# 9 Final Forecast
+## 9.1 Preferred Model
+
+Based on the point and interval forecast evaluation results, ARIMA is selected as the preferred forecasting model.
+
+The model is estimated using the full sample from May 2015 to April 2025 and is used to generate a one-month-ahead forecast.
+
+The predicted USD/CNY exchange rate for May 2025 is approximately 7.33 CNY per USD.
+
+```{r}
+Exchange_fc <- Exchange_fit |>
+  select(arima) |>
+  forecast(h = 1)
+
+Exchange_fc
+```
+
+## 9.2 Forecast Plot
+
+The forecast plot presents the historical exchange rate together with the final point forecast and prediction intervals. The prediction intervals illustrate the uncertainty associated with future exchange rate movements.
+
+```{r}
+Exchange_fc |>
+  autoplot(Exchange_data) +
+  labs(title = "Final USD/CNY Exchange Rate Forecast",
+       x = "Month",
+       y = "CNY per USD")
+```
+
+## 9.3 Prediction Intervals
+
+Both 80% and 95% prediction intervals are reported to quantify forecast uncertainty. The 95% prediction interval is wider than the 80% prediction interval because it represents a higher level of coverage.
+
+These intervals provide additional information for investors and financial institutions when assessing potential exchange rate risks.
+
+```{r}
+Exchange_fc |>
+  hilo(level = c(80, 95)) |>
+  as_tibble() |>
+  select(Month, .mean, `80%`, `95%`) |>
+  print(width = Inf)
+```
+
+
+# Conclusion
+
+This project compares five forecasting models for the monthly USD/CNY exchange rate using an expanding-window time-series cross-validation approach.
+
+Among the five models, ARIMA achieves the best performance based on MAE, RMSE, and the Winkler score. However, the Diebold-Mariano test indicates that its improvement over the naive benchmark is not statistically significant.
+
+The inclusion of interest rate and inflation differentials does not improve forecast accuracy relative to the univariate ARIMA model in this analysis.
+
+The final ARIMA forecast for May 2025 is approximately 7.33 CNY per USD. Nevertheless, exchange rates remain difficult to predict because they are influenced by economic conditions, monetary policy, and unexpected events.
+
+Future research could consider a longer sample period, additional economic predictors, and alternative forecast horizons.
+
+Since the available sample ends in April 2025, the final forecast is a historical out-of-sample forecast rather than a forecast of current future exchange rate movements.
